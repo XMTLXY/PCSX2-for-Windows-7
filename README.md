@@ -1,27 +1,105 @@
-# PCSX2
+# PCSX2 for Windows 7
 
-![Windows Build Status](https://img.shields.io/github/actions/workflow/status/PCSX2/pcsx2/windows_build_matrix.yml?label=%F0%9F%96%A5%EF%B8%8F%20Windows%20Builds)
-![Linux Build Status](https://img.shields.io/github/actions/workflow/status/PCSX2/pcsx2/linux_build_matrix.yml?label=%F0%9F%90%A7%20Linux%20Builds)
-![MacOS Build Status](https://img.shields.io/github/actions/workflow/status/PCSX2/pcsx2/macos_build_matrix.yml?label=%F0%9F%8D%8E%20MacOS%20Builds)
-[![Codacy Badge](https://app.codacy.com/project/badge/Grade/1f7c0d75fec74d6daa6adb084e5b4f71)](https://app.codacy.com/gh/PCSX2/pcsx2/dashboard?utm_source=github.com&utm_medium=referral&utm_content=PCSX2/pcsx2&utm_campaign=Badge_Grade)
-[![Discord Server](https://img.shields.io/discord/309643527816609793?color=%235CA8FA&label=PCSX2%20Discord&logo=discord&logoColor=white)](https://discord.com/invite/TCz3t9k)
+**PCSX2 v2.9.241** patched to run natively on **Windows 7 SP1 x64**. No VxKex needed.
 
-PCSX2 is a free and open-source PlayStation 2 (PS2) emulator. Its purpose is to emulate the PS2's hardware, using a combination of MIPS CPU [Interpreters](<https://en.wikipedia.org/wiki/Interpreter_(computing)>), [Recompilers](https://en.wikipedia.org/wiki/Dynamic_recompilation) and a [Virtual Machine](https://en.wikipedia.org/wiki/Virtual_machine) which manages hardware states and PS2 system memory. This allows you to play PS2 games on your PC, with many additional features and benefits.
+The official PCSX2 builds require Windows 10 or later. This fork patches the memory management, graphics factory and path APIs that block it from running on Windows 7.
 
-## Project Details
+**[Join the Discord](https://discord.gg/6FQtHUmU57)** for help, testing and discussion.
 
-PCSX2 has been in development for more than 20 years. Past versions could only run a few public domain game demos, but newer versions can run most games at full speed, including popular titles such as Final Fantasy X and Devil May Cry 3. Visit the [PCSX2 compatibility list](https://pcsx2.net/compat/) to check the latest compatibility status of games (with more than 2500 titles tested).
+> **Unofficial.** This is a personal fork and is not affiliated with or endorsed by the PCSX2 team. See the original project at [PCSX2/pcsx2](https://github.com/PCSX2/pcsx2).
 
-Installers and binaries for both stable and nightly builds are available from [our website](https://pcsx2.net/downloads/).
+---
 
-## System Requirements
+## Download
 
-PCSX2 supports Windows, Linux, and Mac platforms. Our [setup documentation page](https://pcsx2.net/docs/setup/requirements) contains additional details on software and hardware requirements.
+Grab the latest release from the **[Releases](../../releases)** page.
 
-Please note that a BIOS dump from a legitimately-owned PS2 console is required to use the emulator. For more information, visit [this page](https://pcsx2.net/docs/setup/bios/).
+| File | What it is |
+|---|---|
+| `pcsx2-v2.9.241-windows-x64-Qt-win7.zip` | Portable build — extract anywhere and run `pcsx2-qt.exe` |
 
-## Contributing / Building
+Drop your PS2 BIOS into the `bios\` folder inside the extracted zip before launching.
 
-PCSX2 supports translation into other languages using [Crowdin](https://crowdin.com/project/pcsx2-emulator).
+> The files are not code-signed, so Windows SmartScreen or your antivirus may flag them. This is normal for unsigned open-source builds.
 
-See the [Contribution Guide](https://pcsx2.net/docs/contributing/) for more info on how to contribute.
+---
+
+## Tested
+
+| Hardware | Result |
+|---|---|
+| Intel i7-14700HX, RTX 4060 Laptop, Windows 7 SP1 x64 | BIOS loads, games boot, save states work |
+
+Vulkan is the recommended renderer. DX11 should work on Windows 7. DX12 requires [WDDM2Win7](https://github.com/nalexandru/api-ms-win-core-path-HACK) or similar. OpenGL works as a fallback.
+
+---
+
+## Setup
+
+1. Extract `pcsx2-v2.9.241-windows-x64-Qt-win7.zip` to any folder.
+2. Drop your PS2 BIOS file into the `bios\` folder.
+3. Run `pcsx2-qt.exe`.
+4. In Settings → Graphics, set the renderer to **Vulkan** (or OpenGL if Vulkan doesn't work with your GPU).
+5. Add your games folder in the game list.
+
+The build is fully portable — all settings, saves and logs stay inside the folder.
+
+---
+
+## What works
+
+- BIOS, game boot, in-game — tested
+- Save states (F1 save, F3 load) — tested
+- Pause — tested
+- Vulkan and OpenGL renderers
+- SDL3 controller input (DInput does not initialise on Windows 7, use SDL3)
+- RetroAchievements
+- Video capture (lossless FFV1 / AAC / FLAC)
+
+## Known limitations
+
+- **DX11** — should work (DX11 is natively supported on Windows 7). Not heavily tested; use Vulkan if you run into issues.
+- **DX12** — requires WDDM2Win7 installed. On a stock Win7 install with no `d3d12.dll` present, DX12 will not appear as an option (detected automatically at runtime).
+- **Fastmem is off** — Windows 7 can only map memory at 64 KB granularity; PCSX2 needs 4 KB. Fastmem is automatically disabled. Games still run but CPU-heavy titles may be slower than on Windows 10.
+- **No H.264 video capture** — FFmpeg was built without x264. Lossless FFV1 works fine.
+- **No auto-updater / updater.exe removed** — the official updater would download and install a Windows 10-only build straight over this one, breaking it on Windows 7. The UI check that triggers updates is disabled, and `updater.exe` is not included in the release zip.
+
+---
+
+## Requirements
+
+- Windows 7 SP1, 64-bit
+- A BIOS dump from a legitimately-owned PS2 console ([how to get one](https://pcsx2.net/docs/setup/bios/))
+- A Vulkan-capable GPU with a driver that works on Windows 7 (most AMD and NVIDIA cards with older drivers)
+
+No Visual C++ redistributable or other runtime is needed — everything is bundled in the zip.
+
+---
+
+## How it works
+
+The official PCSX2 build uses three Windows APIs that do not exist on Windows 7:
+
+- **`VirtualAlloc2` / `MapViewOfFile3` / `UnmapViewOfFile2`** (placeholder memory, Windows 10 1803+) — used for the PS2's main memory and GS wrapped memory. This fork probes for the real API at startup, then falls back to `MapViewOfFileEx` with 64 KB-aligned free-range tracking on Windows 7.
+- **`IDXGIFactory5`** (Windows 10 DirectX factory) — used for renderer selection. This fork resolves `CreateDXGIFactory2` at run time and falls back to `CreateDXGIFactory1`, then returns Vulkan or OpenGL as the preferred renderer when D3D12 is not available.
+- **`PathCchCanonicalizeEx` / `PathCchSkipRoot`** (Windows 8+ path API) — this fork loads them from `api-ms-win-core-path-l1-1-0.dll` at run time and provides fallback implementations for Windows 7.
+
+Additionally, `WinHttpOpen` is called with `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`, which is Windows 8.1+ only. This fork falls back to `WINHTTP_ACCESS_TYPE_DEFAULT_PROXY` so RetroAchievements works.
+
+---
+
+## Building from source
+
+See [`CLAUDE.md`](CLAUDE.md) in this repo for the full build guide, toolchain setup and a description of every changed file.
+
+The short version: portable MSVC 14.44, CMake, Ninja and Python are all in `tools\`. Run `win7-port\build-deps.bat` once to build the dependencies, then `win7-port\build-pcsx2.bat` to build PCSX2. Everything runs on Windows 7 without any system-wide installs.
+
+---
+
+## Credits
+
+- **Windows 7 port:** vibecoded by [XMTLXY](https://github.com/XMTLXY)
+- **AI used:** [Claude Code](https://claude.com/claude-code)
+- **PCSX2:** the [PCSX2 team](https://github.com/PCSX2/pcsx2) and contributors (GPL-3.0)
+- **Qt 6.12.1 Win7 patches:** [desktop-app/qt6_windows7_patches](https://github.com/desktop-app/qt6_windows7_patches)
+- **Portable MSVC script:** [mmozeiko/portable-msvc](https://github.com/mmozeiko/portable-msvc)

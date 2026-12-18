@@ -1197,8 +1197,14 @@ if(WIN32)
 		opengl32.lib
 		comsuppw.lib
 		dwmapi.lib
-		OneCore.lib
+		# Windows 7 port: OneCore.lib dropped. It routes plain kernel32 imports through API sets that
+		# only exist on Windows 8+, and was only needed for VirtualAlloc2/MapViewOfFile3, which are now
+		# resolved at run time (common/Windows/Win7Compat.h).
+		delayimp.lib
 	)
+	# Windows 7 port: d3d12.dll does not exist on Windows 7, so it must not be a load-time import.
+	# Callers check D3D::IsD3D12Available() before using it.
+	target_link_options(PCSX2_FLAGS INTERFACE "/DELAYLOAD:d3d12.dll")
 else()
 	target_link_libraries(PCSX2_FLAGS INTERFACE
 		PCAP::PCAP
@@ -1313,7 +1319,10 @@ function(setup_main_executable target)
 		endif()
 
 		# Copy dependency libraries.
-		if(ARCH_ARM64)
+		# Windows 7 port: DEPS_BINDIR can be passed in, since the Win7 deps live outside the source tree.
+		if(DEPS_BINDIR)
+			# use the provided path
+		elseif(ARCH_ARM64)
 			set(DEPS_BINDIR "${CMAKE_SOURCE_DIR}/deps-arm64/bin")
 		else()
 			set(DEPS_BINDIR "${CMAKE_SOURCE_DIR}/deps/bin")

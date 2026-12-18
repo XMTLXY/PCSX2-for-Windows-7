@@ -33,6 +33,7 @@
 #include <io.h>
 #include <malloc.h>
 #include <pathcch.h>
+#include "common/Windows/Win7Compat.h" // Windows 7 port: PathCch* resolved at run time
 #include <winioctl.h>
 #include <share.h>
 #include <shlobj.h>
@@ -244,7 +245,7 @@ bool FileSystem::GetWin32Path(std::wstring* dest, std::string_view str)
 	for (;;)
 	{
 		const HRESULT hr =
-			PathCchCanonicalizeEx(dest->data(), dest->size(), wstr_buf, PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH);
+			Win7Compat::PathCchCanonicalizeEx(dest->data(), dest->size(), wstr_buf, PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH);
 		if (SUCCEEDED(hr))
 		{
 			dest->resize(std::wcslen(dest->data()));
@@ -1853,7 +1854,7 @@ bool FileSystem::CreateDirectoryPath(const char* Path, bool Recursive, Error* er
 		{
 			const wchar_t* root_start = wpath.c_str();
 			wchar_t* root_end;
-			const HRESULT hr = PathCchSkipRoot(const_cast<wchar_t*>(root_start), &root_end);
+			const HRESULT hr = Win7Compat::PathCchSkipRoot(const_cast<wchar_t*>(root_start), &root_end);
 			if (FAILED(hr))
 			{
 				Error::SetHResult(error, "PathCchSkipRoot() failed: ", hr);

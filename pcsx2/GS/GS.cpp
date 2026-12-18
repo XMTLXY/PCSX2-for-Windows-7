@@ -962,7 +962,45 @@ bool GSSaveSnapshotToMemory(u32 window_width, u32 window_height, bool apply_aspe
 
 #ifdef _WIN32
 
+#include "common/Windows/Win7Compat.h"
+
 static HANDLE s_fh = NULL;
+
+// Windows 7 port: no placeholder API, so find a free block of address space, release it and map the
+// repeats at fixed addresses. Another thread could grab part of the block in between, so retry a few
+// times. Views are 64KB aligned here, which the GS local memory sizes satisfy. Needs proper testing.
+static void* GSAllocateWrappedMemoryLegacy(size_t size, size_t repeat)
+{
+	for (int attempt = 0; attempt < 8; attempt++)
+	{
+		u8* base = static_cast<u8*>(VirtualAlloc(nullptr, repeat * size, MEM_RESERVE, PAGE_NOACCESS));
+		if (!base)
+			break;
+		VirtualFree(base, 0, MEM_RELEASE);
+
+		size_t mapped = 0;
+		for (; mapped < repeat; mapped++)
+		{
+			u8* addr = base + mapped * size;
+			if (MapViewOfFileEx(s_fh, FILE_MAP_WRITE, 0, 0, size, addr) != addr)
+				break;
+		}
+
+		if (mapped == repeat)
+		{
+			DbgCon.WriteLn("fifo_alloc(): Mapped %zu repeats of %zu bytes at %p (legacy).", repeat, size, base);
+			return base;
+		}
+
+		for (size_t j = 0; j < mapped; j++)
+			UnmapViewOfFile(base + j * size);
+	}
+
+	Console.Error("Failed to map %zu repeats of size %zu. WIN API ERROR:%u", repeat, size, GetLastError());
+	CloseHandle(s_fh);
+	s_fh = NULL;
+	return nullptr;
+}
 
 void* GSAllocateWrappedMemory(size_t size, size_t repeat)
 {
@@ -975,8 +1013,12 @@ void* GSAllocateWrappedMemory(size_t size, size_t repeat)
 		return nullptr;
 	}
 
+	const Win7Compat::PlaceholderAPI* api = Win7Compat::GetPlaceholderAPI();
+	if (!api)
+		return GSAllocateWrappedMemoryLegacy(size, repeat);
+
 	// Reserve the whole area with repeats.
-	u8* base = static_cast<u8*>(VirtualAlloc2(
+	u8* base = static_cast<u8*>(api->VirtualAlloc2(
 		GetCurrentProcess(), nullptr, repeat * size,
 		MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS,
 		nullptr, 0));
@@ -988,13 +1030,13 @@ void* GSAllocateWrappedMemory(size_t size, size_t repeat)
 			// Everything except the last needs the placeholders split to map over them. Then map the same file over the region.
 			u8* addr = base + i * size;
 			if ((i != (repeat - 1) && !VirtualFreeEx(GetCurrentProcess(), addr, size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) ||
-				!MapViewOfFile3(s_fh, GetCurrentProcess(), addr, 0, size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0))
+				!api->MapViewOfFile3(s_fh, GetCurrentProcess(), addr, 0, size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0))
 			{
 				Console.Error("Failed to map repeat %zu of size %zu.", i, size);
 				okay = false;
 
 				for (size_t j = 0; j < i; j++)
-					UnmapViewOfFile2(GetCurrentProcess(), addr, MEM_PRESERVE_PLACEHOLDER);
+					api->UnmapViewOfFile2(GetCurrentProcess(), addr, MEM_PRESERVE_PLACEHOLDER);
 			}
 		}
 
@@ -1017,10 +1059,20 @@ void GSFreeWrappedMemory(void* ptr, size_t size, size_t repeat)
 {
 	pxAssertRel(s_fh, "Has a file mapping");
 
+	const Win7Compat::PlaceholderAPI* api = Win7Compat::GetPlaceholderAPI();
+	if (!api)
+	{
+		// Windows 7 port: plain views, nothing reserved around them.
+		for (size_t i = 0; i < repeat; i++)
+			UnmapViewOfFile(static_cast<u8*>(ptr) + i * size);
+		s_fh = NULL;
+		return;
+	}
+
 	for (size_t i = 0; i < repeat; i++)
 	{
 		u8* addr = (u8*)ptr + i * size;
-		UnmapViewOfFile2(GetCurrentProcess(), addr, MEM_PRESERVE_PLACEHOLDER);
+		api->UnmapViewOfFile2(GetCurrentProcess(), addr, MEM_PRESERVE_PLACEHOLDER);
 	}
 
 	VirtualFreeEx(GetCurrentProcess(), ptr, 0, MEM_RELEASE);

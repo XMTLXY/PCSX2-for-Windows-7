@@ -153,6 +153,14 @@ public:
 	u8* Map(void* file_handle, size_t file_offset, void* map_base, size_t map_size, const PageProtectionMode& mode);
 	bool Unmap(void* map_base, size_t map_size, bool is_file = true);
 
+	/// Windows 7 port: whether single host pages can be mapped (needed for fastmem).
+	/// False on Windows 7/8, where views can only be placed at 64KB allocation granularity.
+#ifdef _WIN32
+	static bool SupportsPageGranularMapping();
+#else
+	static constexpr bool SupportsPageGranularMapping() { return true; }
+#endif
+
 private:
 	SharedMemoryMappingArea(u8* base_ptr, size_t size, size_t num_pages);
 
@@ -166,7 +174,13 @@ private:
 
 	PlaceholderMap::iterator FindPlaceholder(size_t page);
 
+	// Windows 7 port: without the placeholder API every free range in m_placeholder_ranges is
+	// kept as an ordinary reservation, and views are mapped at fixed addresses.
+	u8* MapLegacy(void* file_handle, size_t file_offset, void* map_base, size_t map_size, const PageProtectionMode& mode);
+	bool UnmapLegacy(void* map_base, size_t map_size, bool is_file);
+
 	PlaceholderMap m_placeholder_ranges;
+	bool m_legacy = false;
 #endif
 };
 

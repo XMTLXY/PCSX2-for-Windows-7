@@ -35,12 +35,51 @@ wil::com_ptr_nothrow<IDXGIFactory5> D3D::CreateFactory(bool debug)
 	if (debug)
 		flags |= DXGI_CREATE_FACTORY_DEBUG;
 
+	// Windows 7 port: CreateDXGIFactory2() is Windows 8.1+, so it is looked up at run time instead of
+	// imported. The renderers need IDXGIFactory5 (Windows 10), so without it D3D11/D3D12 report
+	// themselves unavailable and Vulkan/OpenGL are used instead.
+	using PFN_CreateDXGIFactory2 = HRESULT(WINAPI*)(UINT, REFIID, void**);
+	static const PFN_CreateDXGIFactory2 create_factory2 = []() {
+		const HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+		return dxgi ? reinterpret_cast<PFN_CreateDXGIFactory2>(GetProcAddress(dxgi, "CreateDXGIFactory2")) : nullptr;
+	}();
+
 	wil::com_ptr_nothrow<IDXGIFactory5> factory;
-	const HRESULT hr = CreateDXGIFactory2(flags, IID_PPV_ARGS(factory.put()));
+	HRESULT hr;
+	if (create_factory2)
+	{
+		hr = create_factory2(flags, IID_PPV_ARGS(factory.put()));
+	}
+	else
+	{
+		wil::com_ptr_nothrow<IDXGIFactory1> factory1;
+		hr = CreateDXGIFactory1(IID_PPV_ARGS(factory1.put()));
+		if (SUCCEEDED(hr))
+			hr = factory1->QueryInterface(IID_PPV_ARGS(factory.put()));
+	}
+
 	if (FAILED(hr))
-		Console.Error("D3D: Failed to create DXGI factory: %08X", hr);
+		Console.Error("D3D: Failed to create DXGI factory (IDXGIFactory5 needs Windows 10): %08X", hr);
 
 	return factory;
+}
+
+bool D3D::IsD3D12Available()
+{
+	// Windows 7 port: d3d12.dll is delay-loaded, so check it exists before anything calls into it.
+	static const bool s_available = []() {
+		wchar_t path[MAX_PATH];
+		const UINT len = GetSystemDirectoryW(path, MAX_PATH);
+		if (len == 0 || len >= (MAX_PATH - 12))
+			return false;
+		wcscat_s(path, L"\\d3d12.dll");
+		const HMODULE module = LoadLibraryW(path);
+		if (!module)
+			return false;
+		// Keep it loaded; the delay-load helper will find the same module.
+		return GetProcAddress(module, "D3D12CreateDevice") != nullptr;
+	}();
+	return s_available;
 }
 
 static std::string FixupDuplicateAdapterNames(const std::vector<GSAdapterInfo>& adapters, std::string adapter_name)
@@ -349,6 +388,22 @@ D3D::VendorID D3D::GetVendorID(IDXGIAdapter1* adapter)
 GSRendererType D3D::GetPreferredRenderer()
 {
 	const auto factory = CreateFactory(false);
+
+	// Windows 7 port: without D3D12 and the Windows 10 DXGI factory, neither D3D renderer can start.
+	// Prefer Vulkan when a usable device exists, otherwise OpenGL. Needs proper testing.
+	if (!factory || !IsD3D12Available())
+	{
+#ifdef ENABLE_VULKAN
+		if (!GSDeviceVK::EnumerateGPUs().empty())
+		{
+			Console.WriteLn("D3D12/DXGI 1.5 unavailable (Windows 7?), defaulting to Vulkan.");
+			return GSRendererType::VK;
+		}
+#endif
+		Console.WriteLn("D3D12/DXGI 1.5 unavailable (Windows 7?), defaulting to OpenGL.");
+		return GSRendererType::OGL;
+	}
+
 	const auto adapter = GetChosenOrFirstAdapter(factory.get(), GSConfig.Adapter);
 
 	// If we somehow can't get a D3D11 device, it's unlikely any of the renderers are going to work.

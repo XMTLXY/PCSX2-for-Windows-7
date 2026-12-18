@@ -9,6 +9,7 @@
 
 #if _WIN32
 #include "pathcch.h"
+#include "common/Windows/Win7Compat.h"
 #include <io.h>
 #elif defined(__POSIX__)
 #define INVALID_HANDLE_VALUE -1
@@ -149,7 +150,7 @@ void ATA::InitSparseSupport(const std::string& hddPath)
 		if (len != 0)
 		{
 			PCWSTR rootEnd;
-			if (PathCchSkipRoot(name.get(), &rootEnd) == S_OK)
+			if (Win7Compat::PathCchSkipRoot(name.get(), &rootEnd) == S_OK) // Windows 7 port
 			{
 				const size_t rootLength = rootEnd - name.get();
 				std::wstring finalPath(name.get(), rootLength);

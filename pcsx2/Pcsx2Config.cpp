@@ -3,6 +3,7 @@
 
 #include "common/CocoaTools.h"
 #include "common/FileSystem.h"
+#include "common/HostSys.h"
 #include "common/Path.h"
 #include "common/SettingsInterface.h"
 #include "common/SettingsWrapper.h"
@@ -519,6 +520,13 @@ void Pcsx2Config::RecompilerOptions::ApplySanityCheck()
 		vu1SignOverflow = RecompilerOptions().vu1SignOverflow;
 		vu1Underflow = RecompilerOptions().vu1Underflow;
 	}
+}
+
+bool HostSupportsFastmem()
+{
+	// Windows 7 port: false when the OS cannot map single pages (Windows 7/8). The setting itself is
+	// left alone so the same ini keeps working if the build is run on Windows 10.
+	return SharedMemoryMappingArea::SupportsPageGranularMapping();
 }
 
 void Pcsx2Config::RecompilerOptions::LoadSave(SettingsWrapper& wrap)

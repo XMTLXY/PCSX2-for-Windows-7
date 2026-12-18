@@ -9,10 +9,83 @@
 #include "common/Error.h"
 #include "common/RedtapeWindows.h"
 #include "common/StringUtil.h"
+#include "common/Windows/Win7Compat.h"
 
 #include "fmt/format.h"
 
 #include <mutex>
+
+namespace
+{
+	struct PlaceholderAPIState
+	{
+		Win7Compat::PlaceholderAPI api = {};
+		bool available = false;
+	};
+} // namespace
+
+static PlaceholderAPIState ProbePlaceholderAPI()
+{
+	PlaceholderAPIState state;
+
+	const HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
+	if (!kernelbase)
+		return state;
+
+	state.api.VirtualAlloc2 = reinterpret_cast<decltype(state.api.VirtualAlloc2)>(GetProcAddress(kernelbase, "VirtualAlloc2"));
+	state.api.MapViewOfFile3 = reinterpret_cast<decltype(state.api.MapViewOfFile3)>(GetProcAddress(kernelbase, "MapViewOfFile3"));
+	state.api.UnmapViewOfFile2 = reinterpret_cast<decltype(state.api.UnmapViewOfFile2)>(GetProcAddress(kernelbase, "UnmapViewOfFile2"));
+	if (!state.api.VirtualAlloc2 || !state.api.MapViewOfFile3 || !state.api.UnmapViewOfFile2)
+		return state;
+
+	// Compatibility layers for Windows 7 (e.g. VxKex) may export these names without real placeholder
+	// support, so actually reserve a placeholder and split it before trusting the API.
+	static constexpr size_t PROBE_SIZE = 0x20000;
+	u8* probe = static_cast<u8*>(state.api.VirtualAlloc2(GetCurrentProcess(), nullptr, PROBE_SIZE,
+		MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0));
+	if (!probe)
+		return state;
+
+	const bool split = VirtualFreeEx(GetCurrentProcess(), probe, PROBE_SIZE / 2, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) != FALSE;
+	VirtualFreeEx(GetCurrentProcess(), probe, 0, MEM_RELEASE);
+	if (split)
+		VirtualFreeEx(GetCurrentProcess(), probe + PROBE_SIZE / 2, 0, MEM_RELEASE);
+
+	state.available = split;
+	return state;
+}
+
+const Win7Compat::PlaceholderAPI* Win7Compat::GetPlaceholderAPI()
+{
+	static const PlaceholderAPIState s_state = ProbePlaceholderAPI();
+	return s_state.available ? &s_state.api : nullptr;
+}
+
+bool SharedMemoryMappingArea::SupportsPageGranularMapping()
+{
+	return Win7Compat::GetPlaceholderAPI() != nullptr;
+}
+
+// Windows 7 port: allocation granularity, which every legacy mapping must be aligned to (64KB on x64).
+static size_t GetAllocationGranularity()
+{
+	static const size_t s_granularity = []() {
+		SYSTEM_INFO si = {};
+		GetSystemInfo(&si);
+		return static_cast<size_t>(si.dwAllocationGranularity);
+	}();
+	return s_granularity;
+}
+
+// Windows 7 port: reserves a free range at a fixed address. Returns false if something else took it.
+static bool ReserveLegacyRange(u8* ptr, size_t size)
+{
+	if (VirtualAlloc(ptr, size, MEM_RESERVE, PAGE_NOACCESS) == ptr)
+		return true;
+
+	Console.Warning("(SharedMemoryMappingArea) Could not re-reserve %p (%zu bytes): %u", ptr, size, GetLastError());
+	return false;
+}
 
 static DWORD ConvertToWinApi(const PageProtectionMode& mode)
 {
@@ -110,6 +183,18 @@ SharedMemoryMappingArea::~SharedMemoryMappingArea()
 {
 	pxAssertRel(m_num_mappings == 0, "No mappings left");
 
+	if (m_legacy)
+	{
+		// Windows 7 port: free ranges are separate reservations. Normally they have been coalesced back
+		// into one, but release each in case a re-reservation failed along the way.
+		for (const auto& [start, end] : m_placeholder_ranges)
+		{
+			if (!VirtualFree(OffsetPointer(start), 0, MEM_RELEASE))
+				Console.Warning("(SharedMemoryMappingArea) Failed to release range %zx-%zx: %u", start, end, GetLastError());
+		}
+		return;
+	}
+
 	// hopefully this will be okay, and we don't need to coalesce all the placeholders...
 	if (!VirtualFreeEx(GetCurrentProcess(), m_base_ptr, 0, MEM_RELEASE))
 		pxFailRel("Failed to release shared memory area");
@@ -147,16 +232,28 @@ std::unique_ptr<SharedMemoryMappingArea> SharedMemoryMappingArea::Create(size_t 
 {
 	pxAssertRel(Common::IsAlignedPow2(size, __pagesize), "Size is page aligned");
 
-	void* alloc = VirtualAlloc2(GetCurrentProcess(), nullptr, size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
+	const Win7Compat::PlaceholderAPI* api = Win7Compat::GetPlaceholderAPI();
+
+	// Windows 7 port: without placeholders, the whole area starts out as one ordinary reservation.
+	void* alloc = api ?
+		api->VirtualAlloc2(GetCurrentProcess(), nullptr, size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0) :
+		VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
 	if (!alloc)
 		return nullptr;
 
-	return std::unique_ptr<SharedMemoryMappingArea>(new SharedMemoryMappingArea(static_cast<u8*>(alloc), size, size / __pagesize));
+	std::unique_ptr<SharedMemoryMappingArea> area(new SharedMemoryMappingArea(static_cast<u8*>(alloc), size, size / __pagesize));
+	area->m_legacy = (api == nullptr);
+	return area;
 }
 
 u8* SharedMemoryMappingArea::Map(void* file_handle, size_t file_offset, void* map_base, size_t map_size, const PageProtectionMode& mode)
 {
 	pxAssert(static_cast<u8*>(map_base) >= m_base_ptr && static_cast<u8*>(map_base) < (m_base_ptr + m_size));
+
+	if (m_legacy)
+		return MapLegacy(file_handle, file_offset, map_base, map_size, mode);
+
+	const Win7Compat::PlaceholderAPI* api = Win7Compat::GetPlaceholderAPI();
 
 	const size_t map_offset = static_cast<u8*>(map_base) - m_base_ptr;
 	pxAssert(Common::IsAlignedPow2(map_offset, __pagesize));
@@ -203,7 +300,7 @@ u8* SharedMemoryMappingArea::Map(void* file_handle, size_t file_offset, void* ma
 	// actually do the mapping, replacing the placeholder on the range
 	if (file_handle)
 	{
-		if (!MapViewOfFile3(static_cast<HANDLE>(file_handle), GetCurrentProcess(),
+		if (!api->MapViewOfFile3(static_cast<HANDLE>(file_handle), GetCurrentProcess(),
 				map_base, file_offset, map_size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0))
 		{
 			Console.Error("(SharedMemoryMappingArea) MapViewOfFile3() failed: %u", GetLastError());
@@ -212,7 +309,7 @@ u8* SharedMemoryMappingArea::Map(void* file_handle, size_t file_offset, void* ma
 	}
 	else
 	{
-		if (!VirtualAlloc2(GetCurrentProcess(), map_base, map_size, MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0))
+		if (!api->VirtualAlloc2(GetCurrentProcess(), map_base, map_size, MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0))
 		{
 			Console.Error("(SharedMemoryMappingArea) VirtualAlloc2() failed: %u", GetLastError());
 			return nullptr;
@@ -239,10 +336,13 @@ bool SharedMemoryMappingArea::Unmap(void* map_base, size_t map_size, bool is_fil
 	pxAssert(Common::IsAlignedPow2(map_offset, __pagesize));
 	pxAssert(Common::IsAlignedPow2(map_size, __pagesize));
 
+	if (m_legacy)
+		return UnmapLegacy(map_base, map_size, is_file);
+
 	// unmap the specified range
 	if (is_file)
 	{
-		if (!UnmapViewOfFile2(GetCurrentProcess(), map_base, MEM_PRESERVE_PLACEHOLDER))
+		if (!Win7Compat::GetPlaceholderAPI()->UnmapViewOfFile2(GetCurrentProcess(), map_base, MEM_PRESERVE_PLACEHOLDER))
 		{
 			Console.Error("(SharedMemoryMappingArea) UnmapViewOfFile2() failed: %u", GetLastError());
 			return false;
@@ -295,6 +395,137 @@ bool SharedMemoryMappingArea::Unmap(void* map_base, size_t map_size, bool is_fil
 			pxFail("Failed to coalescae placeholders right for unmap");
 		}
 	}
+
+	m_num_mappings--;
+	return true;
+}
+
+// Windows 7 port: mapping without placeholders. Each free range is its own reservation. To map, the
+// reservation covering the range is released, the view is placed at the now-free fixed address, and
+// whatever is left of the free range on either side is reserved again. Windows only allows views at
+// allocation granularity (64KB) here, which is fine for the main memory map but not for fastmem's
+// 4KB pages, so fastmem is turned off on these systems (see SupportsPageGranularMapping()).
+// Another thread could in theory allocate in the brief window between release and map; that makes the
+// map fail with an error rather than corrupt anything. Needs proper testing.
+u8* SharedMemoryMappingArea::MapLegacy(void* file_handle, size_t file_offset, void* map_base, size_t map_size, const PageProtectionMode& mode)
+{
+	const size_t granularity = GetAllocationGranularity();
+	const size_t map_offset = static_cast<u8*>(map_base) - m_base_ptr;
+	if ((map_offset % granularity) != 0 || (map_size % granularity) != 0 || (file_handle && (file_offset % granularity) != 0))
+	{
+		Console.Error("(SharedMemoryMappingArea) Cannot map %zu bytes at offset %zx (file offset %zx): "
+					  "this Windows version needs %zu byte alignment.",
+			map_size, map_offset, file_offset, granularity);
+		return nullptr;
+	}
+
+	PlaceholderMap::iterator phit = FindPlaceholder(map_offset);
+	if (phit == m_placeholder_ranges.end() || (map_offset + map_size) > phit->second)
+	{
+		Console.Error("(SharedMemoryMappingArea) Range %zx-%zx is not free.", map_offset, map_offset + map_size);
+		return nullptr;
+	}
+
+	const size_t free_start = phit->first;
+	const size_t free_end = phit->second;
+
+	if (!VirtualFree(OffsetPointer(free_start), 0, MEM_RELEASE))
+	{
+		Console.Error("(SharedMemoryMappingArea) Failed to release reservation %zx-%zx: %u", free_start, free_end, GetLastError());
+		return nullptr;
+	}
+
+	void* mapped;
+	if (file_handle)
+	{
+		mapped = MapViewOfFileEx(static_cast<HANDLE>(file_handle), FILE_MAP_WRITE,
+			static_cast<DWORD>(static_cast<u64>(file_offset) >> 32), static_cast<DWORD>(file_offset), map_size, map_base);
+	}
+	else
+	{
+		mapped = VirtualAlloc(map_base, map_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+	}
+
+	if (mapped != map_base)
+	{
+		const DWORD err = GetLastError();
+		if (mapped)
+		{
+			if (file_handle)
+				UnmapViewOfFile(mapped);
+			else
+				VirtualFree(mapped, 0, MEM_RELEASE);
+		}
+
+		// Put the free range back the way it was.
+		ReserveLegacyRange(OffsetPointer(free_start), free_end - free_start);
+		Console.Error("(SharedMemoryMappingArea) %s() at %p failed: %u", file_handle ? "MapViewOfFileEx" : "VirtualAlloc", map_base, err);
+		return nullptr;
+	}
+
+	m_placeholder_ranges.erase(phit);
+	if (map_offset != free_start)
+	{
+		ReserveLegacyRange(OffsetPointer(free_start), map_offset - free_start);
+		m_placeholder_ranges.emplace(free_start, map_offset);
+	}
+	if ((map_offset + map_size) != free_end)
+	{
+		ReserveLegacyRange(OffsetPointer(map_offset + map_size), free_end - (map_offset + map_size));
+		m_placeholder_ranges.emplace(map_offset + map_size, free_end);
+	}
+
+	const DWORD prot = ConvertToWinApi(mode);
+	if (prot != PAGE_READWRITE)
+	{
+		DWORD old_prot;
+		if (!VirtualProtect(map_base, map_size, prot, &old_prot))
+			pxFail("Failed to protect memory mapping");
+	}
+
+	m_num_mappings++;
+	return static_cast<u8*>(map_base);
+}
+
+bool SharedMemoryMappingArea::UnmapLegacy(void* map_base, size_t map_size, bool is_file)
+{
+	const size_t map_offset = static_cast<u8*>(map_base) - m_base_ptr;
+
+	if (is_file ? !UnmapViewOfFile(map_base) : !VirtualFree(map_base, 0, MEM_RELEASE))
+	{
+		Console.Error("(SharedMemoryMappingArea) %s() failed: %u", is_file ? "UnmapViewOfFile" : "VirtualFree", GetLastError());
+		return false;
+	}
+
+	// Merge with the free ranges directly to the left and right: release their reservations and
+	// reserve the union as one range, so the area ends up as a single reservation again.
+	size_t free_start = map_offset;
+	size_t free_end = map_offset + map_size;
+
+	if (free_start > 0)
+	{
+		PlaceholderMap::iterator left_it = FindPlaceholder(free_start - 1);
+		if (left_it != m_placeholder_ranges.end() && left_it->second == free_start)
+		{
+			VirtualFree(OffsetPointer(left_it->first), 0, MEM_RELEASE);
+			free_start = left_it->first;
+			m_placeholder_ranges.erase(left_it);
+		}
+	}
+
+	if (free_end < m_size)
+	{
+		PlaceholderMap::iterator right_it = FindPlaceholder(free_end);
+		if (right_it != m_placeholder_ranges.end() && right_it->first == free_end)
+		{
+			VirtualFree(OffsetPointer(right_it->first), 0, MEM_RELEASE);
+			free_end = right_it->second;
+			m_placeholder_ranges.erase(right_it);
+		}
+	}
+
+	ReserveLegacyRange(OffsetPointer(free_start), free_end - free_start);
+	m_placeholder_ranges.emplace(free_start, free_end);
 
 	m_num_mappings--;
 	return true;

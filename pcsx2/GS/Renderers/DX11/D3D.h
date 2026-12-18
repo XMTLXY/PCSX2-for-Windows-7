@@ -20,6 +20,9 @@ namespace D3D
 	// create a dxgi factory
 	wil::com_ptr_nothrow<IDXGIFactory5> CreateFactory(bool debug);
 
+	// Windows 7 port: whether the system has d3d12.dll (it is delay-loaded).
+	bool IsD3D12Available();
+
 	// returns a list of all adapter information
 	std::vector<GSAdapterInfo> GetAdapterInfo(IDXGIFactory5* factory);
 

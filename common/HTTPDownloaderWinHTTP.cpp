@@ -37,7 +37,8 @@ std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string user_agent)
 
 bool HTTPDownloaderWinHttp::Initialize(std::string user_agent)
 {
-	const DWORD dwAccessType = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+	// WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY (4) requires Windows 8.1+; fall back on Windows 7.
+	const DWORD dwAccessType = IsWindows8Point1OrGreater() ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY;
 
 	m_hSession = WinHttpOpen(StringUtil::UTF8StringToWideString(user_agent).c_str(), dwAccessType, nullptr, nullptr,
 		WINHTTP_FLAG_ASYNC);

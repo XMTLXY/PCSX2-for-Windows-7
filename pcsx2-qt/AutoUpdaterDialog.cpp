@@ -97,6 +97,11 @@ AutoUpdaterDialog::~AutoUpdaterDialog() = default;
 
 bool AutoUpdaterDialog::isSupported()
 {
+	// Windows 7 port: never auto-update. Official builds require Windows 10 and would replace this one.
+#ifdef _WIN32
+	return false;
+#endif
+
 	// Logic to detect whether we can use the auto updater.
 	// We use tagged commit, because this gets set on nightly builds.
 	if (!BuildVersion::GitTaggedCommit)

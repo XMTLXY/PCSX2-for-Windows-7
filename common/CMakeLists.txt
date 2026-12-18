@@ -138,6 +138,8 @@ if(WIN32)
 		Windows/WinThreads.cpp
 		Windows/WinHostSys.cpp
 		Windows/WinMisc.cpp
+		Windows/Win7Compat.cpp
+		Windows/Win7Compat.h
 	)
 
 	if (ARCH_X86)
@@ -149,10 +151,11 @@ if(WIN32)
 		set_property(SOURCE FastJmp_arm64.asm PROPERTY VS_SETTINGS "PreprocessWithCl=false")
 	endif()
 
+	# Windows 7 port: pathcch dropped - its functions are Windows 8+ and are now resolved at run
+	# time with fallbacks (common/Windows/Win7Compat.cpp).
 	target_link_libraries(common PUBLIC
 		WIL::WIL
 		winmm
-		pathcch
 	)
 elseif(APPLE)
 	target_sources(common PRIVATE

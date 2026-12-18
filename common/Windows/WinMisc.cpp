@@ -78,7 +78,18 @@ std::string GetOSVersionString()
 	{
 		retval = "Microsoft ";
 		retval += IsWindowsServer() ? "Windows Server 2016+" : "Windows 10+";
-		
+
+	}
+	// Windows 7 port: name the older versions this build supports instead of "Unsupported".
+	else if (IsWindows8OrGreater())
+	{
+		retval = IsWindowsServer() ? "Microsoft Windows Server 2012" : "Microsoft Windows 8/8.1";
+	}
+	else if (IsWindows7OrGreater())
+	{
+		retval = IsWindowsServer() ? "Microsoft Windows Server 2008 R2" : "Microsoft Windows 7";
+		if (IsWindows7SP1OrGreater())
+			retval += " SP1";
 	}
 	else
 		retval = "Unsupported Operating System!";

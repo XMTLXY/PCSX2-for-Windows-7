@@ -313,6 +313,13 @@ bool GSDevice12::CreateDevice(u32& vendor_id)
 {
 	bool enable_debug_layer = GSConfig.UseDebugDevice;
 
+	// Windows 7 port: d3d12.dll is delay-loaded; calling into it when it doesn't exist would crash.
+	if (!D3D::IsD3D12Available())
+	{
+		Console.Error("D3D12: d3d12.dll is not available on this system (Windows 10 or newer required).");
+		return false;
+	}
+
 	m_dxgi_factory = D3D::CreateFactory(GSConfig.UseDebugDevice);
 	if (!m_dxgi_factory)
 		return false;
